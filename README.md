@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # CloudLaunch — Self-Service AWS Provisioning Portal
 
 A local-first starter project: a React UI lets a user request an S3 bucket; FastAPI validates the request and triggers a GitHub Actions workflow; GitHub Actions assumes an AWS IAM role using OIDC and runs Terraform; the ephemeral GitHub-hosted runner disappears after the job, while the S3 bucket and Terraform state remain.
@@ -143,6 +142,3 @@ To remove a bucket, use the AWS Console or a separately reviewed Terraform destr
 4. Add a dedicated destroy workflow.
 5. Add Glue, IAM and Lambda as additional approved modules.
 6. Add Prometheus/Grafana metrics and structured logs.
-=======
-# self-service-platform-repository
->>>>>>> 592011fd70eb7f62fbc6c66e8e10c9ba32e7779d
