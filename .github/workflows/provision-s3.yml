@@ -1,0 +1,113 @@
+name: Provision S3
+run-name: "CloudLaunch - ${{ inputs.request_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: "CloudLaunch request ID"
+        required: true
+        type: string
+      bucket_name:
+        description: "Validated S3 bucket name"
+        required: true
+        type: string
+      region:
+        description: "AWS region"
+        required: true
+        type: choice
+        options:
+          - ap-south-1
+          - ap-southeast-1
+          - us-east-1
+          - us-west-2
+          - eu-west-1
+      environment:
+        description: "Environment"
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+      versioning:
+        description: "Enable bucket versioning"
+        required: true
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloudlaunch-${{ inputs.request_id }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate request input
+        shell: bash
+        env:
+          BUCKET_NAME: ${{ inputs.bucket_name }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST_ID" =~ ^CL-[A-F0-9]{10}$ ]]
+          [[ "$BUCKET_NAME" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          [[ "$BUCKET_NAME" != *".."* ]]
+          [[ "$BUCKET_NAME" != *".-"* ]]
+          [[ "$BUCKET_NAME" != *"-."* ]]
+
+      - name: Configure Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.region }}
+
+      - name: Terraform init
+        working-directory: terraform/s3
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          terraform init \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="key=cloudlaunch/${REQUEST_ID}.tfstate" \
+            -backend-config="region=${{ inputs.region }}" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform validate
+        working-directory: terraform/s3
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: terraform/s3
+        env:
+          TF_VAR_bucket_name: ${{ inputs.bucket_name }}
+          TF_VAR_environment: ${{ inputs.environment }}
+          TF_VAR_region: ${{ inputs.region }}
+          TF_VAR_versioning_enabled: ${{ inputs.versioning }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform apply
+        working-directory: terraform/s3
+        run: terraform apply -auto-approve tfplan
+
+      - name: Show outputs
+        working-directory: terraform/s3
+        run: terraform output
