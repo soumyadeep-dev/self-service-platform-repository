@@ -77,6 +77,12 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ inputs.region }}
+    
+      - name: Validate state bucket configuration
+        run: |
+          echo "State bucket length: ${#TF_STATE_BUCKET}"
+          echo "State bucket starts with cloudlaunch: ${TF_STATE_BUCKET:0:11}"
+          echo "State bucket ends with expected account ID: ${TF_STATE_BUCKET: -12}"
 
       - name: Terraform init
         working-directory: terraform/s3
