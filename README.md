@@ -1,1 +1,0 @@
-# self-service-platform-repository
