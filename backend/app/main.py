@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal
 import json
+import ipaddress
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -119,6 +120,60 @@ class IAMRoleRequest(BaseModel):
         }, separators=(",", ":"))
 
 
+class VPCRequest(BaseModel):
+    name: str = Field(min_length=3, max_length=32)
+    region: Literal["ap-south-1", "ap-southeast-1", "us-east-1", "us-west-2", "eu-west-1"] = "ap-south-1"
+    vpc_cidr: str = "10.0.0.0/16"
+    public_subnet_cidrs: list[str] = Field(default_factory=lambda: ["10.0.1.0/24", "10.0.2.0/24"], min_length=2, max_length=2)
+    private_subnet_cidrs: list[str] = Field(default_factory=lambda: ["10.0.11.0/24", "10.0.12.0/24"], min_length=2, max_length=2)
+    enable_nat_gateway: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{2,31}", value):
+            raise ValueError("VPC name must start with a letter and contain 3-32 letters, numbers or hyphens.")
+        return value
+
+    @field_validator("vpc_cidr")
+    @classmethod
+    def validate_vpc_cidr(cls, value: str) -> str:
+        try:
+            network = ipaddress.ip_network(value, strict=True)
+        except ValueError as exc:
+            raise ValueError("Enter a valid IPv4 network CIDR, e.g. 10.0.0.0/16.") from exc
+        if network.version != 4 or network.prefixlen > 20 or network.prefixlen < 16:
+            raise ValueError("VPC CIDR must be IPv4 with a prefix between /16 and /20.")
+        return str(network)
+
+    @field_validator("public_subnet_cidrs", "private_subnet_cidrs")
+    @classmethod
+    def validate_subnet_cidrs(cls, values: list[str]) -> list[str]:
+        parsed = []
+        for value in values:
+            try:
+                network = ipaddress.ip_network(value, strict=True)
+            except ValueError as exc:
+                raise ValueError(f"Invalid subnet CIDR: {value}") from exc
+            if network.version != 4 or network.prefixlen < 16 or network.prefixlen > 28:
+                raise ValueError("Subnet CIDRs must be IPv4 networks between /16 and /28.")
+            parsed.append(network)
+        if len(set(parsed)) != len(parsed):
+            raise ValueError("Subnet CIDRs must be unique.")
+        return [str(x) for x in parsed]
+
+    def validate_network_layout(self):
+        vpc = ipaddress.ip_network(self.vpc_cidr)
+        subnets = [ipaddress.ip_network(x) for x in self.public_subnet_cidrs + self.private_subnet_cidrs]
+        if len(set(subnets)) != 4:
+            raise ValueError("All four subnet CIDRs must be unique.")
+        if any(not subnet.subnet_of(vpc) or subnet == vpc for subnet in subnets):
+            raise ValueError("Every subnet CIDR must be contained within the VPC CIDR.")
+        for i, subnet in enumerate(subnets):
+            if any(subnet.overlaps(other) for other in subnets[i + 1:]):
+                raise ValueError("Subnet CIDRs must not overlap.")
+
+
 class S3Request(BaseModel):
     bucket_name: str = Field(min_length=3, max_length=63)
     region: Literal[
@@ -226,6 +281,44 @@ async def launch_iam_role(request: IAMRoleRequest):
         "role_name": request.role_name,
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "message": "IAM role provisioning workflow dispatched to GitHub Actions.",
+    }
+
+
+@app.post("/api/v1/resources/vpc", status_code=202)
+async def launch_vpc(request: VPCRequest):
+    try:
+        request.validate_network_layout()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    request_id = f"CL-{uuid.uuid4().hex[:10].upper()}"
+    payload = {
+        "ref": settings.github_ref,
+        "inputs": {
+            "request_id": request_id,
+            "vpc_name": request.name,
+            "region": request.region,
+            "vpc_cidr": request.vpc_cidr,
+            "public_subnet_cidrs_json": json.dumps(request.public_subnet_cidrs),
+            "private_subnet_cidrs_json": json.dumps(request.private_subnet_cidrs),
+            "enable_nat_gateway": str(request.enable_nat_gateway).lower(),
+        },
+    }
+    url = (
+        f"https://api.github.com/repos/{settings.github_owner}/"
+        f"{settings.github_repo}/actions/workflows/provision-vpc.yml/dispatches"
+    )
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(url, headers=github_headers(), json=payload)
+    if response.status_code != 204:
+        raise HTTPException(status_code=502, detail=f"GitHub Actions dispatch failed ({response.status_code}): {response.text[:500]}")
+    return {
+        "request_id": request_id,
+        "status": "QUEUED",
+        "resource_type": "AWS_VPC",
+        "resource_name": request.name,
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "message": "VPC provisioning workflow dispatched to GitHub Actions.",
     }
 
 

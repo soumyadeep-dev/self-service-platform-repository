@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Activity, ArrowUpRight, CheckCircle2, ChevronRight, Cloud, Database, ExternalLink, HardDrive, Layers3, LoaderCircle, Plus, ShieldCheck, Terminal, XCircle } from 'lucide-react'
+import { Activity, ArrowUpRight, CheckCircle2, ChevronRight, Cloud, Database, ExternalLink, HardDrive, Layers3, LoaderCircle, Network, Plus, ShieldCheck, Terminal, XCircle } from 'lucide-react'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
@@ -11,6 +11,8 @@ function App() {
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [showIamForm, setShowIamForm] = useState(false)
+  const [vpcForm, setVpcForm] = useState({ name: 'cloudlaunch-dev-vpc', region: 'ap-south-1', vpc_cidr: '10.0.0.0/16', public_subnet_1: '10.0.1.0/24', public_subnet_2: '10.0.2.0/24', private_subnet_1: '10.0.11.0/24', private_subnet_2: '10.0.12.0/24', enable_nat_gateway: false })
+  const [showVpcForm, setShowVpcForm] = useState(false)
 
   useEffect(() => {
     if (!request?.request_id || ['SUCCESS', 'FAILED'].includes(request.status)) return
@@ -51,6 +53,26 @@ function App() {
     finally { setBusy(false) }
   }
 
+
+  async function launchVpc(e) {
+    e.preventDefault(); setBusy(true); setError(''); setRequest(null)
+    try {
+      const payload = {
+        name: vpcForm.name,
+        region: vpcForm.region,
+        vpc_cidr: vpcForm.vpc_cidr,
+        public_subnet_cidrs: [vpcForm.public_subnet_1, vpcForm.public_subnet_2],
+        private_subnet_cidrs: [vpcForm.private_subnet_1, vpcForm.private_subnet_2],
+        enable_nat_gateway: vpcForm.enable_nat_gateway
+      }
+      const res = await fetch(`${API}/api/v1/resources/vpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+      const data = await res.json()
+      if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail.map(x => x.msg).join('; ') : (data.detail || 'Could not submit VPC request'))
+      setRequest(data); setShowVpcForm(false)
+    } catch (err) { setError(err.message || 'Unable to reach CloudLaunch API') }
+    finally { setBusy(false) }
+  }
+
   const status = request?.status || ''
   const isWorking = ['QUEUED', 'IN_PROGRESS'].includes(status)
 
@@ -70,7 +92,7 @@ function App() {
         <div className="welcome-row"><div><div className="eyebrow">INTERNAL DEVELOPER PLATFORM</div><h1>What do you want to build?</h1><p className="subhead">Launch approved cloud infrastructure without waiting for manual provisioning.</p></div><div className="welcome-icon"><Cloud size={29}/></div></div>
 
         <div className="stats">
-          <div className="stat-card"><div className="stat-icon blue"><Layers3 size={18}/></div><div><small>Available services</small><strong>4</strong></div></div>
+          <div className="stat-card"><div className="stat-icon blue"><Layers3 size={18}/></div><div><small>Available services</small><strong>3</strong></div></div>
           <div className="stat-card"><div className="stat-icon green"><CheckCircle2 size={18}/></div><div><small>Successful launches</small><strong>{request?.status === 'SUCCESS' ? 1 : 0}</strong></div></div>
           <div className="stat-card"><div className="stat-icon purple"><Activity size={18}/></div><div><small>Active requests</small><strong>{isWorking || busy ? 1 : 0}</strong></div></div>
         </div>
@@ -85,14 +107,20 @@ function App() {
           </article>
           <article className="service-card muted"><div className="service-top"><div className="service-icon glue"><Layers3 size={23}/></div><span className="soon">Coming next</span></div><h3>AWS Glue</h3><p>Serverless data integration and ETL processing.</p><div className="tags"><span>Data integration</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
           <article className="service-card muted"><div className="service-top"><div className="service-icon rds"><Database size={23}/></div><span className="soon">Coming next</span></div><h3>Amazon RDS</h3><p>Managed relational databases for application workloads.</p><div className="tags"><span>Database</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
-          <article className="service-card muted"><div className="service-top"><div className="service-icon iam"><ShieldCheck size={23}/></div><span className="soon">Coming next</span></div><h3>IAM Role</h3><p>Create roles with service or cross-account trust and managed or inline permissions.</p><div className="tags"><span>Security</span><span>Terraform</span></div><button className="launch-btn" onClick={() => setShowIamForm(true)}>Launch IAM Role <ArrowUpRight size={16}/></button></article>
+          <article className="service-card"><div className="service-top"><div className="service-icon iam"><ShieldCheck size={23}/></div><span className="available"><i/> Available</span></div><h3>IAM Role</h3><p>Create roles with service or cross-account trust and managed or inline permissions.</p><div className="tags"><span>Security</span><span>Terraform</span></div><button className="launch-btn" onClick={() => setShowIamForm(true)}>Launch IAM Role <ArrowUpRight size={16}/></button></article>
+          <article className="service-card">
+            <div className="service-top"><div className="service-icon vpc"><Network size={23}/></div><span className="available"><i/> Available</span></div>
+            <h3>Amazon VPC</h3><p>Provision a VPC with public and private subnets across two Availability Zones.</p>
+            <div className="tags"><span>Networking</span><span>Terraform</span></div>
+            <button className="launch-btn" onClick={() => setShowVpcForm(true)}>Launch VPC <ArrowUpRight size={16}/></button>
+          </article>
         </div>
 
         {request && <section className="request-panel">
           <div className="request-head"><div><div className="eyebrow">PROVISIONING REQUEST</div><h2>{request.request_id}</h2></div><Status status={request.status}/></div>
-          <div className="request-details"><div><small>Resource</small><strong>{request.bucket_name || request.role_name || 'AWS resource'}</strong></div><div><small>Request status</small><strong>{request.status}</strong></div></div>
+          <div className="request-details"><div><small>Resource</small><strong>{request.bucket_name || request.role_name || request.resource_name || 'AWS resource'}</strong></div><div><small>Request status</small><strong>{request.status}</strong></div></div>
           {isWorking && <div className="progress-line"><LoaderCircle className="spin" size={17}/> GitHub Actions is provisioning your resource. This page checks status every 5 seconds.</div>}
-          {status === 'SUCCESS' && <div className="success-line"><CheckCircle2 size={17}/> {request.resource_type === 'AWS_IAM_ROLE' ? 'IAM role' : 'S3 bucket'} provisioning completed. The temporary GitHub runner will be removed automatically.</div>}
+          {status === 'SUCCESS' && <div className="success-line"><CheckCircle2 size={17}/> {request.resource_type === 'AWS_IAM_ROLE' ? 'IAM role' : request.resource_type === 'AWS_VPC' ? 'VPC' : 'S3 bucket'} provisioning completed. The temporary GitHub runner will be removed automatically.</div>}
           {status === 'FAILED' && <div className="error-line"><XCircle size={17}/> Workflow failed. Open the run logs to inspect the Terraform error.</div>}
           {request.run_url && <a className="run-link" href={request.run_url} target="_blank" rel="noreferrer">Open GitHub Actions run <ExternalLink size={14}/></a>}
         </section>}
@@ -127,6 +155,22 @@ function App() {
 }`}/><small>Use least privilege. CloudLaunch validates JSON structure before dispatch.</small></label>
         <div className="iam-warning">This MVP supports AWS service and cross-account trust. Review permissions and trust before deployment. Avoid broad policies such as AdministratorAccess.</div>
         <div className="modal-foot"><button type="button" className="cancel-btn" onClick={() => setShowIamForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy ? <><LoaderCircle className="spin" size={16}/> Submitting...</> : <><Plus size={16}/> Create IAM role</>}</button></div>
+      </form>
+    </div>}
+
+    {showVpcForm && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setShowVpcForm(false)}>
+      <form className="modal vpc-modal" onSubmit={launchVpc}>
+        <div className="modal-head"><div><div className="eyebrow">AWS NETWORKING</div><h2>Launch Amazon VPC</h2><p>Create a two-AZ VPC with public and private subnets.</p></div><button type="button" className="icon-button" onClick={() => setShowVpcForm(false)}><XCircle size={20}/></button></div>
+        <label>VPC name <span>Required</span><input required minLength="3" maxLength="32" pattern="[A-Za-z][A-Za-z0-9-]{2,31}" value={vpcForm.name} onChange={e => setVpcForm({...vpcForm,name:e.target.value})}/></label>
+        <div className="form-row">
+          <label>AWS region<select value={vpcForm.region} onChange={e => setVpcForm({...vpcForm,region:e.target.value})}><option value="ap-south-1">Asia Pacific (Mumbai)</option><option value="ap-southeast-1">Asia Pacific (Singapore)</option><option value="us-east-1">US East (N. Virginia)</option><option value="us-west-2">US West (Oregon)</option><option value="eu-west-1">Europe (Ireland)</option></select></label>
+          <label>VPC CIDR<input required value={vpcForm.vpc_cidr} onChange={e => setVpcForm({...vpcForm,vpc_cidr:e.target.value})}/></label>
+        </div>
+        <div className="vpc-subnet-group"><strong>Public subnets</strong><div className="form-row"><label>Public subnet 1<input required value={vpcForm.public_subnet_1} onChange={e => setVpcForm({...vpcForm,public_subnet_1:e.target.value})}/></label><label>Public subnet 2<input required value={vpcForm.public_subnet_2} onChange={e => setVpcForm({...vpcForm,public_subnet_2:e.target.value})}/></label></div></div>
+        <div className="vpc-subnet-group"><strong>Private subnets</strong><div className="form-row"><label>Private subnet 1<input required value={vpcForm.private_subnet_1} onChange={e => setVpcForm({...vpcForm,private_subnet_1:e.target.value})}/></label><label>Private subnet 2<input required value={vpcForm.private_subnet_2} onChange={e => setVpcForm({...vpcForm,private_subnet_2:e.target.value})}/></label></div></div>
+        <label className="toggle-label"><div><strong>Enable NAT Gateway</strong><small>Allows private subnet outbound internet access. Additional AWS charges apply.</small></div><input type="checkbox" checked={vpcForm.enable_nat_gateway} onChange={e => setVpcForm({...vpcForm,enable_nat_gateway:e.target.checked})}/></label>
+        <div className="iam-warning">Creates one Internet Gateway, two public subnets, two private subnets and route tables across two Availability Zones. NAT is disabled by default to control costs.</div>
+        <div className="modal-foot"><button type="button" className="cancel-btn" onClick={() => setShowVpcForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy ? <><LoaderCircle className="spin" size={16}/> Submitting...</> : <><Plus size={16}/> Create VPC</>}</button></div>
       </form>
     </div>}
   </div>

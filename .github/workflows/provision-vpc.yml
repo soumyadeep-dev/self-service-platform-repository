@@ -1,0 +1,125 @@
+name: Provision VPC
+run-name: "CloudLaunch - ${{ inputs.request_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: CloudLaunch request ID
+        required: true
+        type: string
+      vpc_name:
+        description: VPC name
+        required: true
+        type: string
+      region:
+        description: AWS region
+        required: true
+        type: choice
+        options: [ap-south-1, ap-southeast-1, us-east-1, us-west-2, eu-west-1]
+      vpc_cidr:
+        description: VPC IPv4 CIDR
+        required: true
+        type: string
+        default: "10.0.0.0/16"
+      public_subnet_cidrs_json:
+        description: JSON array of two public subnet CIDRs
+        required: true
+        type: string
+      private_subnet_cidrs_json:
+        description: JSON array of two private subnet CIDRs
+        required: true
+        type: string
+      enable_nat_gateway:
+        description: Create a NAT Gateway (additional AWS charges apply)
+        required: true
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloudlaunch-${{ inputs.request_id }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate request
+        shell: bash
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          VPC_NAME: ${{ inputs.vpc_name }}
+          VPC_CIDR: ${{ inputs.vpc_cidr }}
+          PUBLIC_CIDRS: ${{ inputs.public_subnet_cidrs_json }}
+          PRIVATE_CIDRS: ${{ inputs.private_subnet_cidrs_json }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST_ID" =~ ^CL-[A-F0-9]{10}$ ]]
+          [[ "$VPC_NAME" =~ ^[A-Za-z][A-Za-z0-9-]{2,31}$ ]]
+          python - <<'PY'
+          import ipaddress, json, os
+          vpc = ipaddress.ip_network(os.environ["VPC_CIDR"], strict=True)
+          public = json.loads(os.environ["PUBLIC_CIDRS"])
+          private = json.loads(os.environ["PRIVATE_CIDRS"])
+          assert vpc.version == 4 and 16 <= vpc.prefixlen <= 20
+          assert isinstance(public, list) and len(public) == 2
+          assert isinstance(private, list) and len(private) == 2
+          nets = [ipaddress.ip_network(x, strict=True) for x in public + private]
+          assert all(n.version == 4 and 16 <= n.prefixlen <= 28 and n.subnet_of(vpc) and n != vpc for n in nets)
+          assert len(set(nets)) == 4
+          assert all(not a.overlaps(b) for i, a in enumerate(nets) for b in nets[i+1:])
+          PY
+
+      - name: Configure Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.region }}
+
+      - name: Terraform init
+        working-directory: terraform/vpc
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_STATE_REGION: ${{ secrets.TF_STATE_REGION }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          test -n "$TF_STATE_BUCKET"
+          test -n "$TF_STATE_REGION"
+          terraform init             -backend-config="bucket=${TF_STATE_BUCKET}"             -backend-config="key=cloudlaunch/vpc/${REQUEST_ID}.tfstate"             -backend-config="region=${TF_STATE_REGION}"             -backend-config="encrypt=true"             -backend-config="use_lockfile=true"
+
+      - name: Terraform validate
+        working-directory: terraform/vpc
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: terraform/vpc
+        env:
+          TF_VAR_region: ${{ inputs.region }}
+          TF_VAR_vpc_name: ${{ inputs.vpc_name }}
+          TF_VAR_vpc_cidr: ${{ inputs.vpc_cidr }}
+          TF_VAR_public_subnet_cidrs: ${{ inputs.public_subnet_cidrs_json }}
+          TF_VAR_private_subnet_cidrs: ${{ inputs.private_subnet_cidrs_json }}
+          TF_VAR_enable_nat_gateway: ${{ inputs.enable_nat_gateway }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform apply
+        working-directory: terraform/vpc
+        run: terraform apply -auto-approve tfplan
+
+      - name: Show outputs
+        working-directory: terraform/vpc
+        run: terraform output
