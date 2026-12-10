@@ -5,3 +5,4 @@
 .iam-modal{max-height:92vh;overflow-y:auto}.modal textarea{display:block;width:100%;margin-top:8px;border:1px solid #344862;background:#0b1627;color:#e7eef9;border-radius:7px;padding:10px;font:11px ui-monospace,monospace;resize:vertical}.iam-warning{background:#3a2e1d;border:1px solid #66502a;color:#f2cb82;border-radius:8px;padding:11px;font-size:11px;line-height:1.5}
 
 .service-icon.vpc{background:#19374a;color:#63c9e8}.vpc-modal{max-height:92vh;overflow-y:auto}.vpc-subnet-group{border:1px solid #2a3d57;border-radius:8px;padding:12px;margin-bottom:15px}.vpc-subnet-group>strong{display:block;font-size:11px;color:#9db7d7;margin-bottom:12px}.vpc-subnet-group .form-row{margin-bottom:0}.vpc-subnet-group label{margin-bottom:4px}
+.rds-modal{max-height:92vh;overflow-y:auto}

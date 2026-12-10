@@ -174,6 +174,54 @@ class VPCRequest(BaseModel):
                 raise ValueError("Subnet CIDRs must not overlap.")
 
 
+class RDSRequest(BaseModel):
+    name: str = Field(min_length=3, max_length=40)
+    region: Literal["ap-south-1", "ap-southeast-1", "us-east-1", "us-west-2", "eu-west-1"] = "ap-south-1"
+    vpc_name: str = Field(min_length=3, max_length=32)
+    engine: Literal["postgres", "mysql"] = "postgres"
+    database_name: str = Field(default="appdb", min_length=1, max_length=63)
+    master_username: str = Field(default="cloudadmin", min_length=1, max_length=16)
+    instance_class: Literal["db.t3.micro", "db.t4g.micro", "db.t3.small", "db.t4g.small"] = "db.t3.micro"
+    allocated_storage: int = Field(default=20, ge=20, le=100)
+    allowed_cidr: str | None = None
+
+    @field_validator("name", "vpc_name")
+    @classmethod
+    def validate_resource_names(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{2,39}", value):
+            raise ValueError("Use 3-40 letters, numbers or hyphens, starting with a letter.")
+        return value
+
+    @field_validator("database_name")
+    @classmethod
+    def validate_database_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,62}", value):
+            raise ValueError("Database name must start with a letter and contain only letters, numbers or underscores.")
+        return value
+
+    @field_validator("master_username")
+    @classmethod
+    def validate_master_username(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,15}", value):
+            raise ValueError("Master username must start with a letter and contain up to 16 letters, numbers or underscores.")
+        if value.lower() in {"admin", "root", "rdsadmin", "postgres"}:
+            raise ValueError("Choose a non-reserved master username.")
+        return value
+
+    @field_validator("allowed_cidr")
+    @classmethod
+    def validate_allowed_cidr(cls, value: str | None) -> str | None:
+        if value is None or value.strip() == "":
+            return None
+        try:
+            network = ipaddress.ip_network(value.strip(), strict=True)
+        except ValueError as exc:
+            raise ValueError("Allowed CIDR must be a valid IPv4 network, e.g. 10.0.0.0/16.") from exc
+        if network.version != 4 or network.prefixlen < 16:
+            raise ValueError("For this MVP, allowed CIDR must be IPv4 /16 or narrower access scope (prefix /16-/32).")
+        return str(network)
+
+
 class S3Request(BaseModel):
     bucket_name: str = Field(min_length=3, max_length=63)
     region: Literal[
@@ -319,6 +367,42 @@ async def launch_vpc(request: VPCRequest):
         "resource_name": request.name,
         "submitted_at": datetime.now(timezone.utc).isoformat(),
         "message": "VPC provisioning workflow dispatched to GitHub Actions.",
+    }
+
+
+@app.post("/api/v1/resources/rds", status_code=202)
+async def launch_rds(request: RDSRequest):
+    request_id = f"CL-{uuid.uuid4().hex[:10].upper()}"
+    payload = {
+        "ref": settings.github_ref,
+        "inputs": {
+            "request_id": request_id,
+            "db_name": request.name,
+            "region": request.region,
+            "vpc_name": request.vpc_name,
+            "engine": request.engine,
+            "database_name": request.database_name,
+            "master_username": request.master_username,
+            "instance_class": request.instance_class,
+            "allocated_storage": str(request.allocated_storage),
+            "allowed_cidr": request.allowed_cidr or "",
+        },
+    }
+    url = (
+        f"https://api.github.com/repos/{settings.github_owner}/"
+        f"{settings.github_repo}/actions/workflows/provision-rds.yml/dispatches"
+    )
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(url, headers=github_headers(), json=payload)
+    if response.status_code != 204:
+        raise HTTPException(status_code=502, detail=f"GitHub Actions dispatch failed ({response.status_code}): {response.text[:500]}")
+    return {
+        "request_id": request_id,
+        "status": "QUEUED",
+        "resource_type": "AWS_RDS",
+        "resource_name": request.name,
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "message": "RDS provisioning workflow dispatched to GitHub Actions.",
     }
 
 

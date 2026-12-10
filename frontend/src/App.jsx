@@ -13,6 +13,8 @@ function App() {
   const [showIamForm, setShowIamForm] = useState(false)
   const [vpcForm, setVpcForm] = useState({ name: 'cloudlaunch-dev-vpc', region: 'ap-south-1', vpc_cidr: '10.0.0.0/16', public_subnet_1: '10.0.1.0/24', public_subnet_2: '10.0.2.0/24', private_subnet_1: '10.0.11.0/24', private_subnet_2: '10.0.12.0/24', enable_nat_gateway: false })
   const [showVpcForm, setShowVpcForm] = useState(false)
+  const [rdsForm, setRdsForm] = useState({ name: 'cloudlaunch-dev-db', region: 'ap-south-1', vpc_name: 'cloudlaunch-dev-vpc', engine: 'postgres', database_name: 'appdb', master_username: 'cloudadmin', instance_class: 'db.t3.micro', allocated_storage: 20, allowed_cidr: '' })
+  const [showRdsForm, setShowRdsForm] = useState(false)
 
   useEffect(() => {
     if (!request?.request_id || ['SUCCESS', 'FAILED'].includes(request.status)) return
@@ -73,6 +75,18 @@ function App() {
     finally { setBusy(false) }
   }
 
+  async function launchRds(e) {
+    e.preventDefault(); setBusy(true); setError(''); setRequest(null)
+    try {
+      const payload = { ...rdsForm, allocated_storage: Number(rdsForm.allocated_storage), allowed_cidr: rdsForm.allowed_cidr.trim() || null }
+      const res = await fetch(`${API}/api/v1/resources/rds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+      const data = await res.json()
+      if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail.map(x => x.msg).join('; ') : (data.detail || 'Could not submit RDS request'))
+      setRequest(data); setShowRdsForm(false)
+    } catch (err) { setError(err.message || 'Unable to reach CloudLaunch API') }
+    finally { setBusy(false) }
+  }
+
   const status = request?.status || ''
   const isWorking = ['QUEUED', 'IN_PROGRESS'].includes(status)
 
@@ -92,7 +106,7 @@ function App() {
         <div className="welcome-row"><div><div className="eyebrow">INTERNAL DEVELOPER PLATFORM</div><h1>What do you want to build?</h1><p className="subhead">Launch approved cloud infrastructure without waiting for manual provisioning.</p></div><div className="welcome-icon"><Cloud size={29}/></div></div>
 
         <div className="stats">
-          <div className="stat-card"><div className="stat-icon blue"><Layers3 size={18}/></div><div><small>Available services</small><strong>3</strong></div></div>
+          <div className="stat-card"><div className="stat-icon blue"><Layers3 size={18}/></div><div><small>Available services</small><strong>4</strong></div></div>
           <div className="stat-card"><div className="stat-icon green"><CheckCircle2 size={18}/></div><div><small>Successful launches</small><strong>{request?.status === 'SUCCESS' ? 1 : 0}</strong></div></div>
           <div className="stat-card"><div className="stat-icon purple"><Activity size={18}/></div><div><small>Active requests</small><strong>{isWorking || busy ? 1 : 0}</strong></div></div>
         </div>
@@ -106,7 +120,7 @@ function App() {
             <button className="launch-btn" onClick={() => setShowForm(true)}>Launch S3 <ArrowUpRight size={16}/></button>
           </article>
           <article className="service-card muted"><div className="service-top"><div className="service-icon glue"><Layers3 size={23}/></div><span className="soon">Coming next</span></div><h3>AWS Glue</h3><p>Serverless data integration and ETL processing.</p><div className="tags"><span>Data integration</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
-          <article className="service-card muted"><div className="service-top"><div className="service-icon rds"><Database size={23}/></div><span className="soon">Coming next</span></div><h3>Amazon RDS</h3><p>Managed relational databases for application workloads.</p><div className="tags"><span>Database</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
+          <article className="service-card"><div className="service-top"><div className="service-icon rds"><Database size={23}/></div><span className="available"><i/> Available</span></div><h3>Amazon RDS</h3><p>Provision private PostgreSQL or MySQL databases inside an existing CloudLaunch VPC.</p><div className="tags"><span>Database</span><span>Private networking</span><span>Terraform</span></div><button className="launch-btn" onClick={() => setShowRdsForm(true)}>Launch RDS <ArrowUpRight size={16}/></button></article>
           <article className="service-card"><div className="service-top"><div className="service-icon iam"><ShieldCheck size={23}/></div><span className="available"><i/> Available</span></div><h3>IAM Role</h3><p>Create roles with service or cross-account trust and managed or inline permissions.</p><div className="tags"><span>Security</span><span>Terraform</span></div><button className="launch-btn" onClick={() => setShowIamForm(true)}>Launch IAM Role <ArrowUpRight size={16}/></button></article>
           <article className="service-card">
             <div className="service-top"><div className="service-icon vpc"><Network size={23}/></div><span className="available"><i/> Available</span></div>
@@ -120,7 +134,7 @@ function App() {
           <div className="request-head"><div><div className="eyebrow">PROVISIONING REQUEST</div><h2>{request.request_id}</h2></div><Status status={request.status}/></div>
           <div className="request-details"><div><small>Resource</small><strong>{request.bucket_name || request.role_name || request.resource_name || 'AWS resource'}</strong></div><div><small>Request status</small><strong>{request.status}</strong></div></div>
           {isWorking && <div className="progress-line"><LoaderCircle className="spin" size={17}/> GitHub Actions is provisioning your resource. This page checks status every 5 seconds.</div>}
-          {status === 'SUCCESS' && <div className="success-line"><CheckCircle2 size={17}/> {request.resource_type === 'AWS_IAM_ROLE' ? 'IAM role' : request.resource_type === 'AWS_VPC' ? 'VPC' : 'S3 bucket'} provisioning completed. The temporary GitHub runner will be removed automatically.</div>}
+          {status === 'SUCCESS' && <div className="success-line"><CheckCircle2 size={17}/> {request.resource_type === 'AWS_IAM_ROLE' ? 'IAM role' : request.resource_type === 'AWS_VPC' ? 'VPC' : request.resource_type === 'AWS_RDS' ? 'RDS database' : 'S3 bucket'} provisioning completed. The temporary GitHub runner will be removed automatically.</div>}
           {status === 'FAILED' && <div className="error-line"><XCircle size={17}/> Workflow failed. Open the run logs to inspect the Terraform error.</div>}
           {request.run_url && <a className="run-link" href={request.run_url} target="_blank" rel="noreferrer">Open GitHub Actions run <ExternalLink size={14}/></a>}
         </section>}
@@ -171,6 +185,20 @@ function App() {
         <label className="toggle-label"><div><strong>Enable NAT Gateway</strong><small>Allows private subnet outbound internet access. Additional AWS charges apply.</small></div><input type="checkbox" checked={vpcForm.enable_nat_gateway} onChange={e => setVpcForm({...vpcForm,enable_nat_gateway:e.target.checked})}/></label>
         <div className="iam-warning">Creates one Internet Gateway, two public subnets, two private subnets and route tables across two Availability Zones. NAT is disabled by default to control costs.</div>
         <div className="modal-foot"><button type="button" className="cancel-btn" onClick={() => setShowVpcForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy ? <><LoaderCircle className="spin" size={16}/> Submitting...</> : <><Plus size={16}/> Create VPC</>}</button></div>
+      </form>
+    </div>}
+
+    {showRdsForm && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setShowRdsForm(false)}>
+      <form className="modal rds-modal" onSubmit={launchRds}>
+        <div className="modal-head"><div><div className="eyebrow">AWS DATABASE</div><h2>Launch Amazon RDS</h2><p>CloudLaunch discovers the VPC and its private subnets by the VPC Name tag.</p></div><button type="button" className="icon-button" onClick={() => setShowRdsForm(false)}><XCircle size={20}/></button></div>
+        <label>Database resource name <span>Required</span><input required minLength="3" maxLength="40" pattern="[A-Za-z][A-Za-z0-9-]{2,39}" value={rdsForm.name} onChange={e => setRdsForm({...rdsForm,name:e.target.value})}/></label>
+        <div className="form-row"><label>AWS region<select value={rdsForm.region} onChange={e => setRdsForm({...rdsForm,region:e.target.value})}><option value="ap-south-1">Asia Pacific (Mumbai)</option><option value="ap-southeast-1">Asia Pacific (Singapore)</option><option value="us-east-1">US East (N. Virginia)</option><option value="us-west-2">US West (Oregon)</option><option value="eu-west-1">Europe (Ireland)</option></select></label><label>Database engine<select value={rdsForm.engine} onChange={e => setRdsForm({...rdsForm,engine:e.target.value})}><option value="postgres">PostgreSQL</option><option value="mysql">MySQL</option></select></label></div>
+        <label>Existing CloudLaunch VPC name <span>Required</span><input required minLength="3" maxLength="32" pattern="[A-Za-z][A-Za-z0-9-]{2,31}" value={rdsForm.vpc_name} onChange={e => setRdsForm({...rdsForm,vpc_name:e.target.value})}/><small>Must exactly match the Name tag of a VPC previously created by CloudLaunch in the selected region. Its two private subnets are discovered automatically.</small></label>
+        <div className="form-row"><label>Initial database name<input required maxLength="63" pattern="[A-Za-z][A-Za-z0-9_]{0,62}" value={rdsForm.database_name} onChange={e => setRdsForm({...rdsForm,database_name:e.target.value})}/></label><label>Master username<input required maxLength="16" pattern="[A-Za-z][A-Za-z0-9_]{0,15}" value={rdsForm.master_username} onChange={e => setRdsForm({...rdsForm,master_username:e.target.value})}/></label></div>
+        <div className="form-row"><label>DB instance class<select value={rdsForm.instance_class} onChange={e => setRdsForm({...rdsForm,instance_class:e.target.value})}><option value="db.t3.micro">db.t3.micro</option><option value="db.t4g.micro">db.t4g.micro</option><option value="db.t3.small">db.t3.small</option><option value="db.t4g.small">db.t4g.small</option></select></label><label>Storage (GiB)<input type="number" min="20" max="100" step="1" required value={rdsForm.allocated_storage} onChange={e => setRdsForm({...rdsForm,allocated_storage:e.target.value})}/></label></div>
+        <label>Allowed client CIDR <span>Optional</span><input placeholder="Leave blank to allow traffic from the VPC CIDR" value={rdsForm.allowed_cidr} onChange={e => setRdsForm({...rdsForm,allowed_cidr:e.target.value})}/><small>Use a narrower trusted IPv4 CIDR when possible. The database remains private and is never assigned a public IP.</small></label>
+        <div className="iam-warning">Credentials are generated and managed by RDS in AWS Secrets Manager. This portal does not collect or display the database password. RDS, storage, backups and Secrets Manager can incur ongoing charges.</div>
+        <div className="modal-foot"><button type="button" className="cancel-btn" onClick={() => setShowRdsForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy ? <><LoaderCircle className="spin" size={16}/> Submitting...</> : <><Plus size={16}/> Create RDS database</>}</button></div>
       </form>
     </div>}
   </div>

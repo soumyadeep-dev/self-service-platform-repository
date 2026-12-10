@@ -1,0 +1,176 @@
+name: Provision RDS
+run-name: CloudLaunch - ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: CloudLaunch request ID
+        required: true
+        type: string
+      db_name:
+        description: Friendly database name
+        required: true
+        type: string
+      region:
+        description: AWS region
+        required: true
+        type: choice
+        options: [ap-south-1, ap-southeast-1, us-east-1, us-west-2, eu-west-1]
+      vpc_name:
+        description: Name tag of an existing CloudLaunch VPC
+        required: true
+        type: string
+      engine:
+        description: RDS engine
+        required: true
+        type: choice
+        options: [postgres, mysql]
+      database_name:
+        description: Initial database name
+        required: true
+        type: string
+      master_username:
+        description: Master username
+        required: true
+        type: string
+      instance_class:
+        description: DB instance class
+        required: true
+        type: choice
+        options: [db.t3.micro, db.t4g.micro, db.t3.small, db.t4g.small]
+      allocated_storage:
+        description: Storage in GiB (20-100)
+        required: true
+        type: string
+      allowed_cidr:
+        description: Optional narrower IPv4 CIDR allowed to connect; blank uses VPC CIDR
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate request and inputs
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          DB_NAME: ${{ inputs.db_name }}
+          VPC_NAME: ${{ inputs.vpc_name }}
+          ENGINE: ${{ inputs.engine }}
+          DATABASE_NAME: ${{ inputs.database_name }}
+          MASTER_USERNAME: ${{ inputs.master_username }}
+          ALLOCATED_STORAGE: ${{ inputs.allocated_storage }}
+          ALLOWED_CIDR: ${{ inputs.allowed_cidr }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST_ID" =~ ^CL-[A-F0-9]{10}$ ]]
+          [[ "$DB_NAME" =~ ^[A-Za-z][A-Za-z0-9-]{2,39}$ ]]
+          [[ "$VPC_NAME" =~ ^[A-Za-z][A-Za-z0-9-]{2,31}$ ]]
+          [[ "$ENGINE" == "postgres" || "$ENGINE" == "mysql" ]]
+          [[ "$DATABASE_NAME" =~ ^[A-Za-z][A-Za-z0-9_]{0,62}$ ]]
+          [[ "$MASTER_USERNAME" =~ ^[A-Za-z][A-Za-z0-9_]{0,15}$ ]]
+          [[ "$MASTER_USERNAME" != "admin" && "$MASTER_USERNAME" != "root" && "$MASTER_USERNAME" != "rdsadmin" && "$MASTER_USERNAME" != "postgres" ]]
+          [[ "$ALLOCATED_STORAGE" =~ ^[0-9]+$ ]]
+          (( ALLOCATED_STORAGE >= 20 && ALLOCATED_STORAGE <= 100 ))
+          if [[ -n "$ALLOWED_CIDR" ]]; then
+            python - <<'PY'
+          import ipaddress, os
+          n = ipaddress.ip_network(os.environ['ALLOWED_CIDR'], strict=True)
+          assert n.version == 4 and n.prefixlen >= 16
+          PY
+          fi
+
+      - name: Configure Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.region }}
+
+      - name: Discover VPC and private subnets
+        id: network
+        env:
+          VPC_NAME: ${{ inputs.vpc_name }}
+        run: |
+          set -euo pipefail
+          VPCS=$(aws ec2 describe-vpcs \
+            --filters "Name=tag:Name,Values=${VPC_NAME}" "Name=tag:ManagedBy,Values=CloudLaunch" "Name=state,Values=available" \
+            --query 'Vpcs[].{VpcId:VpcId,CidrBlock:CidrBlock}' --output json)
+          VPC_COUNT=$(echo "$VPCS" | jq 'length')
+          if [[ "$VPC_COUNT" -ne 1 ]]; then
+            echo "Expected exactly one available CloudLaunch VPC named ${VPC_NAME}; found ${VPC_COUNT}." >&2
+            exit 1
+          fi
+          VPC_ID=$(echo "$VPCS" | jq -r '.[0].VpcId')
+          VPC_CIDR=$(echo "$VPCS" | jq -r '.[0].CidrBlock')
+          SUBNETS=$(aws ec2 describe-subnets \
+            --filters "Name=vpc-id,Values=${VPC_ID}" "Name=tag:ManagedBy,Values=CloudLaunch" "Name=tag:Tier,Values=Private" "Name=state,Values=available" \
+            --query 'Subnets[].{SubnetId:SubnetId,AvailabilityZone:AvailabilityZone}' --output json)
+          PRIVATE_IDS=$(echo "$SUBNETS" | jq -c 'sort_by(.AvailabilityZone) | unique_by(.AvailabilityZone) | .[:2] | map(.SubnetId)')
+          SUBNET_COUNT=$(echo "$PRIVATE_IDS" | jq 'length')
+          if [[ "$SUBNET_COUNT" -lt 2 ]]; then
+            echo "The selected VPC must have at least two CloudLaunch private subnets in distinct AZs." >&2
+            exit 1
+          fi
+          echo "vpc_id=${VPC_ID}" >> "$GITHUB_OUTPUT"
+          echo "vpc_cidr=${VPC_CIDR}" >> "$GITHUB_OUTPUT"
+          echo "private_subnet_ids=${PRIVATE_IDS}" >> "$GITHUB_OUTPUT"
+
+      - name: Terraform init
+        working-directory: terraform/rds
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_STATE_REGION: ${{ secrets.TF_STATE_REGION }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          test -n "$TF_STATE_BUCKET"
+          test -n "$TF_STATE_REGION"
+          terraform init \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="key=cloudlaunch/rds/${REQUEST_ID}.tfstate" \
+            -backend-config="region=${TF_STATE_REGION}" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform validate
+        working-directory: terraform/rds
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: terraform/rds
+        env:
+          TF_VAR_region: ${{ inputs.region }}
+          TF_VAR_request_id: ${{ inputs.request_id }}
+          TF_VAR_db_name: ${{ inputs.db_name }}
+          TF_VAR_engine: ${{ inputs.engine }}
+          TF_VAR_database_name: ${{ inputs.database_name }}
+          TF_VAR_master_username: ${{ inputs.master_username }}
+          TF_VAR_instance_class: ${{ inputs.instance_class }}
+          TF_VAR_allocated_storage: ${{ inputs.allocated_storage }}
+          TF_VAR_vpc_id: ${{ steps.network.outputs.vpc_id }}
+          TF_VAR_vpc_cidr: ${{ steps.network.outputs.vpc_cidr }}
+          TF_VAR_private_subnet_ids: ${{ steps.network.outputs.private_subnet_ids }}
+          TF_VAR_allowed_cidr: ${{ inputs.allowed_cidr }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform apply
+        working-directory: terraform/rds
+        run: terraform apply -auto-approve tfplan
+
+      - name: Show outputs
+        working-directory: terraform/rds
+        run: terraform output
