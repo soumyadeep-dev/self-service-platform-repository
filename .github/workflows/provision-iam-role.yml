@@ -1,0 +1,133 @@
+name: Provision IAM Role
+run-name: "CloudLaunch - ${{ inputs.request_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: CloudLaunch request ID
+        required: true
+        type: string
+      role_name:
+        description: IAM role name (cloudlaunch- prefix required)
+        required: true
+        type: string
+      description:
+        description: IAM role description
+        required: false
+        type: string
+        default: Created by CloudLaunch
+      region:
+        description: AWS provider region
+        required: true
+        type: choice
+        options: [ap-south-1, ap-southeast-1, us-east-1, us-west-2, eu-west-1]
+      trust_policy_json:
+        description: Generated IAM trust policy JSON
+        required: true
+        type: string
+      managed_policy_arns_json:
+        description: JSON array of managed policy ARNs
+        required: true
+        type: string
+        default: '[]'
+      inline_policy_json:
+        description: Optional inline IAM permissions policy JSON
+        required: false
+        type: string
+      max_session_duration:
+        description: Maximum session duration in seconds
+        required: true
+        type: choice
+        options: ['3600', '7200', '10800', '14400', '21600', '28800', '36000', '43200']
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloudlaunch-${{ inputs.request_id }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate request
+        shell: bash
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          ROLE_NAME: ${{ inputs.role_name }}
+          TRUST_POLICY: ${{ inputs.trust_policy_json }}
+          MANAGED_POLICIES: ${{ inputs.managed_policy_arns_json }}
+          INLINE_POLICY: ${{ inputs.inline_policy_json }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST_ID" =~ ^CL-[A-F0-9]{10}$ ]]
+          [[ "$ROLE_NAME" =~ ^cloudlaunch-[A-Za-z0-9+=,.@_-]{1,52}$ ]]
+          python - <<'PY'
+          import json, os
+          trust = json.loads(os.environ['TRUST_POLICY'])
+          managed = json.loads(os.environ['MANAGED_POLICIES'])
+          assert isinstance(trust, dict) and isinstance(trust.get('Statement'), (dict, list))
+          assert isinstance(managed, list) and len(managed) <= 10
+          if os.environ.get('INLINE_POLICY', '').strip():
+              inline = json.loads(os.environ['INLINE_POLICY'])
+              assert isinstance(inline, dict) and isinstance(inline.get('Statement'), (dict, list))
+          PY
+
+      - name: Configure Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.region }}
+
+      - name: Terraform init
+        working-directory: terraform/iam-role
+        env:
+          TF_STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          TF_STATE_REGION: ${{ secrets.TF_STATE_REGION }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          test -n "$TF_STATE_BUCKET"
+          test -n "$TF_STATE_REGION"
+          terraform init \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="key=cloudlaunch/iam/${REQUEST_ID}.tfstate" \
+            -backend-config="region=${TF_STATE_REGION}" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform validate
+        working-directory: terraform/iam-role
+        run: terraform validate
+
+      - name: Terraform plan
+        working-directory: terraform/iam-role
+        env:
+          TF_VAR_region: ${{ inputs.region }}
+          TF_VAR_role_name: ${{ inputs.role_name }}
+          TF_VAR_description: ${{ inputs.description }}
+          TF_VAR_trust_policy_json: ${{ inputs.trust_policy_json }}
+          TF_VAR_managed_policy_arns: ${{ inputs.managed_policy_arns_json }}
+          TF_VAR_inline_policy_json: ${{ inputs.inline_policy_json }}
+          TF_VAR_max_session_duration: ${{ inputs.max_session_duration }}
+        run: terraform plan -out=tfplan
+
+      - name: Terraform apply
+        working-directory: terraform/iam-role
+        run: terraform apply -auto-approve tfplan
+
+      - name: Show outputs
+        working-directory: terraform/iam-role
+        run: terraform output

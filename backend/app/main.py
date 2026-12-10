@@ -2,6 +2,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from typing import Literal
+import json
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -33,6 +34,81 @@ app.add_middleware(
 )
 
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+
+
+class IAMRoleRequest(BaseModel):
+    role_name: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="Created by CloudLaunch", max_length=1000)
+    region: Literal["ap-south-1", "ap-southeast-1", "us-east-1", "us-west-2", "eu-west-1"] = "ap-south-1"
+    trust_type: Literal["service", "account"] = "service"
+    trusted_service: str | None = None
+    trusted_account_id: str | None = None
+    managed_policy_arns: list[str] = Field(default_factory=list, max_length=10)
+    inline_policy_json: str | None = Field(default=None, max_length=10000)
+    max_session_duration: int = Field(default=3600, ge=3600, le=43200)
+
+    @field_validator("role_name")
+    @classmethod
+    def validate_role_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9+=,.@_-]{1,64}", value):
+            raise ValueError("Role name must be 1-64 characters and use IAM-supported characters.")
+        if value.startswith("AWSServiceRoleFor"):
+            raise ValueError("AWSServiceRoleFor is reserved for service-linked roles.")
+        if not value.startswith("cloudlaunch-"):
+            raise ValueError("For this MVP, role names must start with cloudlaunch-.")
+        return value
+
+    @field_validator("trusted_service")
+    @classmethod
+    def validate_service(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[a-z0-9-]+\.amazonaws\.com", value):
+            raise ValueError("Use a valid AWS service principal, e.g. ec2.amazonaws.com.")
+        return value
+
+    @field_validator("trusted_account_id")
+    @classmethod
+    def validate_account_id(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"\d{12}", value):
+            raise ValueError("Trusted AWS account ID must contain exactly 12 digits.")
+        return value
+
+    @field_validator("managed_policy_arns")
+    @classmethod
+    def validate_managed_policy_arns(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("Duplicate managed policy ARNs are not allowed.")
+        for arn in values:
+            if not re.fullmatch(r"arn:aws:iam::(aws|\d{12}):policy/[A-Za-z0-9+=,.@_/-]+", arn):
+                raise ValueError(f"Invalid IAM policy ARN: {arn}")
+        return values
+
+    @field_validator("inline_policy_json")
+    @classmethod
+    def validate_inline_policy(cls, value: str | None) -> str | None:
+        if value:
+            try:
+                doc = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Inline policy must be valid JSON.") from exc
+            if not isinstance(doc, dict) or not isinstance(doc.get("Statement"), (dict, list)):
+                raise ValueError("Inline policy must be an IAM policy document with a Statement.")
+            if doc.get("Version") != "2012-10-17":
+                raise ValueError("Inline policy Version must be 2012-10-17.")
+        return value
+
+    def build_trust_policy(self) -> str:
+        if self.trust_type == "service":
+            if not self.trusted_service:
+                raise ValueError("Select a trusted AWS service.")
+            principal = {"Service": self.trusted_service}
+        else:
+            if not self.trusted_account_id:
+                raise ValueError("Enter the trusted AWS account ID.")
+            principal = {"AWS": f"arn:aws:iam::{self.trusted_account_id}:root"}
+        return json.dumps({
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Principal": principal, "Action": "sts:AssumeRole"}],
+        }, separators=(",", ":"))
 
 
 class S3Request(BaseModel):
@@ -106,6 +182,45 @@ async def launch_s3(request: S3Request):
     }
 
 
+@app.post("/api/v1/resources/iam-role", status_code=202)
+async def launch_iam_role(request: IAMRoleRequest):
+    request_id = f"CL-{uuid.uuid4().hex[:10].upper()}"
+    try:
+        trust_policy = request.build_trust_policy()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    payload = {
+        "ref": settings.github_ref,
+        "inputs": {
+            "request_id": request_id,
+            "role_name": request.role_name,
+            "description": request.description,
+            "region": request.region,
+            "trust_policy_json": trust_policy,
+            "managed_policy_arns_json": json.dumps(request.managed_policy_arns),
+            "inline_policy_json": request.inline_policy_json or "",
+            "max_session_duration": str(request.max_session_duration),
+        },
+    }
+    url = (
+        f"https://api.github.com/repos/{settings.github_owner}/"
+        f"{settings.github_repo}/actions/workflows/provision-iam-role.yml/dispatches"
+    )
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(url, headers=github_headers(), json=payload)
+    if response.status_code != 204:
+        raise HTTPException(status_code=502, detail=f"GitHub Actions dispatch failed ({response.status_code}): {response.text[:500]}")
+    return {
+        "request_id": request_id,
+        "status": "QUEUED",
+        "resource_type": "AWS_IAM_ROLE",
+        "role_name": request.role_name,
+        "submitted_at": datetime.now(timezone.utc).isoformat(),
+        "message": "IAM role provisioning workflow dispatched to GitHub Actions.",
+    }
+
+
 @app.get("/api/v1/requests/{request_id}")
 async def get_request_status(request_id: str):
     if not re.fullmatch(r"CL-[A-F0-9]{10}", request_id):
@@ -127,7 +242,7 @@ async def get_request_status(request_id: str):
 
     runs = response.json().get("workflow_runs", [])
     matching = next(
-        (run for run in runs if run.get("name") == f"CloudLaunch - {request_id}"),
+        (run for run in runs if run.get("display_title", run.get("name")) == f"CloudLaunch - {request_id}"),
         None,
     )
     if not matching:

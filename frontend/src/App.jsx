@@ -5,10 +5,12 @@ const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
 function App() {
   const [form, setForm] = useState({ bucket_name: '', region: 'ap-south-1', environment: 'dev', versioning: true })
+  const [iamForm, setIamForm] = useState({ role_name: 'cloudlaunch-ec2-role', description: 'Role created by CloudLaunch', region: 'ap-south-1', trust_type: 'service', trusted_service: 'ec2.amazonaws.com', trusted_account_id: '', managed_policy_arns: 'arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess', inline_policy_json: '', max_session_duration: 3600 })
   const [request, setRequest] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [showIamForm, setShowIamForm] = useState(false)
 
   useEffect(() => {
     if (!request?.request_id || ['SUCCESS', 'FAILED'].includes(request.status)) return
@@ -32,6 +34,19 @@ function App() {
       if (!res.ok) throw new Error(data.detail || 'Could not submit request')
       setRequest(data)
       setShowForm(false)
+    } catch (err) { setError(err.message || 'Unable to reach CloudLaunch API') }
+    finally { setBusy(false) }
+  }
+
+  async function launchIamRole(e) {
+    e.preventDefault(); setBusy(true); setError(''); setRequest(null)
+    try {
+      const managed = iamForm.managed_policy_arns.split('\n').map(x => x.trim()).filter(Boolean)
+      const payload = { ...iamForm, managed_policy_arns: managed, max_session_duration: Number(iamForm.max_session_duration), inline_policy_json: iamForm.inline_policy_json.trim() || null }
+      const res = await fetch(`${API}/api/v1/resources/iam-role`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+      const data = await res.json()
+      if (!res.ok) throw new Error(Array.isArray(data.detail) ? data.detail.map(x => x.msg).join('; ') : (data.detail || 'Could not submit IAM role request'))
+      setRequest(data); setShowIamForm(false)
     } catch (err) { setError(err.message || 'Unable to reach CloudLaunch API') }
     finally { setBusy(false) }
   }
@@ -70,14 +85,14 @@ function App() {
           </article>
           <article className="service-card muted"><div className="service-top"><div className="service-icon glue"><Layers3 size={23}/></div><span className="soon">Coming next</span></div><h3>AWS Glue</h3><p>Serverless data integration and ETL processing.</p><div className="tags"><span>Data integration</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
           <article className="service-card muted"><div className="service-top"><div className="service-icon rds"><Database size={23}/></div><span className="soon">Coming next</span></div><h3>Amazon RDS</h3><p>Managed relational databases for application workloads.</p><div className="tags"><span>Database</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
-          <article className="service-card muted"><div className="service-top"><div className="service-icon iam"><ShieldCheck size={23}/></div><span className="soon">Coming next</span></div><h3>IAM Role</h3><p>Reusable identity and access roles with approved policies.</p><div className="tags"><span>Security</span><span>Terraform</span></div><button className="disabled-btn" disabled>Coming soon</button></article>
+          <article className="service-card muted"><div className="service-top"><div className="service-icon iam"><ShieldCheck size={23}/></div><span className="soon">Coming next</span></div><h3>IAM Role</h3><p>Create roles with service or cross-account trust and managed or inline permissions.</p><div className="tags"><span>Security</span><span>Terraform</span></div><button className="launch-btn" onClick={() => setShowIamForm(true)}>Launch IAM Role <ArrowUpRight size={16}/></button></article>
         </div>
 
         {request && <section className="request-panel">
           <div className="request-head"><div><div className="eyebrow">PROVISIONING REQUEST</div><h2>{request.request_id}</h2></div><Status status={request.status}/></div>
-          <div className="request-details"><div><small>Resource</small><strong>{request.bucket_name || 'S3 bucket'}</strong></div><div><small>Request status</small><strong>{request.status}</strong></div></div>
+          <div className="request-details"><div><small>Resource</small><strong>{request.bucket_name || request.role_name || 'AWS resource'}</strong></div><div><small>Request status</small><strong>{request.status}</strong></div></div>
           {isWorking && <div className="progress-line"><LoaderCircle className="spin" size={17}/> GitHub Actions is provisioning your resource. This page checks status every 5 seconds.</div>}
-          {status === 'SUCCESS' && <div className="success-line"><CheckCircle2 size={17}/> S3 bucket provisioning completed. The temporary GitHub runner will be removed automatically.</div>}
+          {status === 'SUCCESS' && <div className="success-line"><CheckCircle2 size={17}/> {request.resource_type === 'AWS_IAM_ROLE' ? 'IAM role' : 'S3 bucket'} provisioning completed. The temporary GitHub runner will be removed automatically.</div>}
           {status === 'FAILED' && <div className="error-line"><XCircle size={17}/> Workflow failed. Open the run logs to inspect the Terraform error.</div>}
           {request.run_url && <a className="run-link" href={request.run_url} target="_blank" rel="noreferrer">Open GitHub Actions run <ExternalLink size={14}/></a>}
         </section>}
@@ -94,6 +109,24 @@ function App() {
         <div className="form-row"><label>AWS region<select value={form.region} onChange={e => setForm({...form,region:e.target.value})}><option value="ap-south-1">Asia Pacific (Mumbai)</option><option value="ap-southeast-1">Asia Pacific (Singapore)</option><option value="us-east-1">US East (N. Virginia)</option><option value="us-west-2">US West (Oregon)</option><option value="eu-west-1">Europe (Ireland)</option></select></label><label>Environment<select value={form.environment} onChange={e => setForm({...form,environment:e.target.value})}><option value="dev">Development</option><option value="qa">QA</option></select></label></div>
         <label className="toggle-label"><div><strong>Enable versioning</strong><small>Keep multiple versions of objects.</small></div><input type="checkbox" checked={form.versioning} onChange={e => setForm({...form,versioning:e.target.checked})}/></label>
         <div className="modal-foot"><button type="button" className="cancel-btn" onClick={() => setShowForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy ? <><LoaderCircle className="spin" size={16}/> Submitting...</> : <><Plus size={16}/> Create S3 bucket</>}</button></div>
+      </form>
+    </div>}
+
+    {showIamForm && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setShowIamForm(false)}>
+      <form className="modal iam-modal" onSubmit={launchIamRole}>
+        <div className="modal-head"><div><div className="eyebrow">AWS IDENTITY & ACCESS</div><h2>Create IAM Role</h2><p>Define who can assume this role and which permissions it receives.</p></div><button type="button" className="icon-button" onClick={() => setShowIamForm(false)}><XCircle size={20}/></button></div>
+        <label>Role name <span>Required</span><input required maxLength="64" pattern="cloudlaunch-[A-Za-z0-9+=,.@_-]{1,52}" value={iamForm.role_name} onChange={e => setIamForm({...iamForm,role_name:e.target.value})}/><small>Must start with cloudlaunch- for this MVP.</small></label>
+        <label>Description<input maxLength="1000" value={iamForm.description} onChange={e => setIamForm({...iamForm,description:e.target.value})}/></label>
+        <div className="form-row"><label>AWS region<select value={iamForm.region} onChange={e => setIamForm({...iamForm,region:e.target.value})}><option value="ap-south-1">Asia Pacific (Mumbai)</option><option value="ap-southeast-1">Asia Pacific (Singapore)</option><option value="us-east-1">US East (N. Virginia)</option><option value="us-west-2">US West (Oregon)</option><option value="eu-west-1">Europe (Ireland)</option></select></label><label>Max session<select value={iamForm.max_session_duration} onChange={e => setIamForm({...iamForm,max_session_duration:Number(e.target.value)})}><option value="3600">1 hour</option><option value="7200">2 hours</option><option value="36000">10 hours</option><option value="43200">12 hours</option></select></label></div>
+        <label>Trusted entity<select value={iamForm.trust_type} onChange={e => setIamForm({...iamForm,trust_type:e.target.value})}><option value="service">AWS service</option><option value="account">Another AWS account</option></select></label>
+        {iamForm.trust_type === 'service' ? <label>Trusted AWS service<select value={iamForm.trusted_service} onChange={e => setIamForm({...iamForm,trusted_service:e.target.value})}><option value="ec2.amazonaws.com">EC2</option><option value="lambda.amazonaws.com">Lambda</option><option value="glue.amazonaws.com">Glue</option><option value="ecs-tasks.amazonaws.com">ECS Tasks</option><option value="events.amazonaws.com">EventBridge</option></select></label> : <label>Trusted AWS account ID<input required inputMode="numeric" pattern="[0-9]{12}" maxLength="12" placeholder="123456789012" value={iamForm.trusted_account_id} onChange={e => setIamForm({...iamForm,trusted_account_id:e.target.value})}/></label>}
+        <label>Managed policy ARNs <span>One per line</span><textarea rows="3" value={iamForm.managed_policy_arns} onChange={e => setIamForm({...iamForm,managed_policy_arns:e.target.value})} placeholder="arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"/><small>Attach existing AWS-managed or customer-managed policies. Limit: 10.</small></label>
+        <label>Optional inline policy JSON<textarea rows="6" value={iamForm.inline_policy_json} onChange={e => setIamForm({...iamForm,inline_policy_json:e.target.value})} placeholder={`{
+  "Version": "2012-10-17",
+  "Statement": []
+}`}/><small>Use least privilege. CloudLaunch validates JSON structure before dispatch.</small></label>
+        <div className="iam-warning">This MVP supports AWS service and cross-account trust. Review permissions and trust before deployment. Avoid broad policies such as AdministratorAccess.</div>
+        <div className="modal-foot"><button type="button" className="cancel-btn" onClick={() => setShowIamForm(false)}>Cancel</button><button className="primary-btn" disabled={busy}>{busy ? <><LoaderCircle className="spin" size={16}/> Submitting...</> : <><Plus size={16}/> Create IAM role</>}</button></div>
       </form>
     </div>}
   </div>
