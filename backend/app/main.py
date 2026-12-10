@@ -65,13 +65,21 @@ class IAMRoleRequest(BaseModel):
             raise ValueError("Use a valid AWS service principal, e.g. ec2.amazonaws.com.")
         return value
 
-    @field_validator("trusted_account_id")
+    @field_validator("trusted_account_id", mode="before")
     @classmethod
     def validate_account_id(cls, value: str | None) -> str | None:
-        if value is not None and not re.fullmatch(r"\d{12}", value):
+        # Browser forms may submit an empty string for an unused field.
+        # Normalize it to None so service-trust roles do not require an account ID.
+        if isinstance(value, str):
+            value = value.strip()
+            if value == "":
+                return None
+
+        if value is not None and (
+            not isinstance(value, str) or not re.fullmatch(r"\d{12}", value)
+        ):
             raise ValueError("Trusted AWS account ID must contain exactly 12 digits.")
         return value
-
     @field_validator("managed_policy_arns")
     @classmethod
     def validate_managed_policy_arns(cls, values: list[str]) -> list[str]:
